@@ -62,6 +62,8 @@ def main():
     ap.add_argument("--comp", default=None, help="the composition the film was rendered from — adds the continuity and curves legs")
     ap.add_argument("--gpu", action="store_true", help="probe the --comp on the GPU (see render.py --gpu)")
     ap.add_argument("--narrated", action="store_true", help="continuous narration mode: keep peak/clipping check, treat low audio quiet_ratio as WARN instead of FAIL")
+    ap.add_argument("--max-still", type=float, default=0.55, help="fail when still_ratio exceeds this (catches PowerPoint/frozen cuts when --ref is omitted)")
+    ap.add_argument("--max-quiet", type=float, default=6.0, help="fail when longest_quiet_s exceeds this (catches frozen end cards/scenes when --ref is omitted)")
     a = ap.parse_args()
     tmp = tempfile.mkdtemp(); d, fps = energy(a.video, tmp); s = stats(d, fps); m = energy_map(d, fps)
     print(f"\n{os.path.basename(a.video)} — energy map:\n{m}\n"); oks = []
@@ -73,7 +75,10 @@ def main():
     if a.ref: dr, _ = energy(a.ref, tmp); sr = stats(dr, fps)
     need_s, need_q = (0.25, 1.0) if sr is None else (min(0.25, sr["still_ratio"] / 2), min(1.0, sr["longest_quiet_s"] / 2))
     by = "" if sr is None or (need_s, need_q) == (0.25, 1.0) else f"  (bar from the reference: still >= {need_s:.3f}, quiet >= {need_q:.2f} s)"
-    oks.append(leg("rest", "PASS" if s["still_ratio"] >= need_s and s["longest_quiet_s"] >= need_q else "FAIL", f"still {s['still_ratio']}  longest quiet {s['longest_quiet_s']} s{by}"))
+    too_frozen = sr is None and (s["still_ratio"] > a.max_still or s["longest_quiet_s"] > a.max_quiet)
+    rest_state = "FAIL" if (s["still_ratio"] < need_s or s["longest_quiet_s"] < need_q or too_frozen) else ("WARN" if (sr is None and s["still_ratio"] > 0.45) else "PASS")
+    frozen_note = f" (TOO STATIC: still <= {a.max_still}, quiet <= {a.max_quiet}s)" if too_frozen else ""
+    oks.append(leg("rest", rest_state, f"still {s['still_ratio']}  longest quiet {s['longest_quiet_s']} s{by}{frozen_note}"))
     if s["bursts"]: oks.append(leg("burst", "PASS", f"bursts {s['bursts']}"))
     elif sr is not None and sr["bursts"]: oks.append(leg("burst", "FAIL", f"no burst; the reference has {len(sr['bursts'])} {sr['bursts']}"))
     else: oks.append(leg("burst", "WARN", "no burst — the reference has none either" if sr is not None else "no burst — fine for a concept without hits; --ref holds it to a reference"))
